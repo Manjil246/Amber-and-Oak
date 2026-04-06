@@ -188,9 +188,16 @@ function RevealOnScroll({
 }
 
 export default function HomePage() {
-  const imgRef = useRef<HTMLImageElement>(null);
+  const heroImg0Ref = useRef<HTMLImageElement>(null);
+  const heroImg1Ref = useRef<HTMLImageElement>(null);
+  /** Preloaded `<img>` sources — same order as frame index */
+  const frameImagesRef = useRef<HTMLImageElement[]>([]);
   const manifestRef = useRef<HeroFramesManifest | null>(null);
   const lastIdxRef = useRef(-1);
+  /** `true` = heroImg0 is on top (visible) */
+  const topIs0Ref = useRef(true);
+  /** Bumps when a new decode starts so stale `decode()` callbacks are ignored */
+  const decodeGenRef = useRef(0);
   const visitBandRef = useRef<HTMLElement>(null);
   const fixedLayerRef = useRef<HTMLDivElement>(null);
 
@@ -219,12 +226,16 @@ export default function HomePage() {
 
         manifestRef.current = manifest;
 
+        const loaded: HTMLImageElement[] = [];
         await Promise.all(
           Array.from({ length: manifest.count }, (_, i) => {
             const src = frameSrc(manifest, i);
             return new Promise<void>((resolve, reject) => {
               const im = new Image();
-              im.onload = () => resolve();
+              im.onload = () => {
+                loaded[i] = im;
+                resolve();
+              };
               im.onerror = () => reject(new Error(src));
               im.src = src;
             });
@@ -232,10 +243,12 @@ export default function HomePage() {
         );
 
         if (cancelled) return;
+        frameImagesRef.current = loaded;
         setHeroMode("frames");
       } catch {
         if (!cancelled) {
           manifestRef.current = null;
+          frameImagesRef.current = [];
           setHeroMode("static");
         }
       }
@@ -249,14 +262,26 @@ export default function HomePage() {
   useLayoutEffect(() => {
     if (heroMode === "loading") return;
 
-    const img = imgRef.current;
+    const img0 = heroImg0Ref.current;
+    const img1 = heroImg1Ref.current;
     const manifest = manifestRef.current;
     const fixedLayer = fixedLayerRef.current;
     const visitBand = visitBandRef.current;
 
-    if (heroMode === "frames" && prefersReducedMotion && img && manifest) {
+    if (heroMode === "frames" && prefersReducedMotion && img0 && manifest) {
       lastIdxRef.current = 0;
-      img.src = frameSrc(manifest, 0);
+      img0.src = frameSrc(manifest, 0);
+    }
+
+    if (heroMode === "frames" && !prefersReducedMotion && img0 && img1 && manifest) {
+      const first = frameSrc(manifest, 0);
+      img0.src = first;
+      img1.src = first;
+      topIs0Ref.current = true;
+      img0.style.zIndex = "2";
+      img1.style.zIndex = "1";
+      lastIdxRef.current = 0;
+      decodeGenRef.current = 0;
     }
 
     let raf = 0;
@@ -266,15 +291,36 @@ export default function HomePage() {
       if (fixedLayer) {
         fixedLayer.style.opacity = pastEnd ? "0" : "";
       }
-      if (heroMode === "frames" && !prefersReducedMotion && img && manifest) {
+      if (heroMode === "frames" && !prefersReducedMotion && img0 && img1 && manifest) {
         const idx = Math.min(
           manifest.count - 1,
           Math.max(0, Math.round(progress * (manifest.count - 1))),
         );
-        if (idx !== lastIdxRef.current) {
-          lastIdxRef.current = idx;
-          img.src = frameSrc(manifest, idx);
-        }
+        if (idx === lastIdxRef.current) return;
+
+        const preloaded = frameImagesRef.current[idx];
+        const url = preloaded?.src ?? frameSrc(manifest, idx);
+        const hidden = topIs0Ref.current ? img1 : img0;
+        decodeGenRef.current += 1;
+        const gen = decodeGenRef.current;
+        hidden.src = url;
+
+        const dec = hidden.decode?.() ?? Promise.resolve();
+        void dec
+          .then(() => {
+            if (gen !== decodeGenRef.current) return;
+            const { progress: p2 } = getScrubMetrics(visitBand);
+            const want = Math.min(
+              manifest.count - 1,
+              Math.max(0, Math.round(p2 * (manifest.count - 1))),
+            );
+            if (want !== idx) return;
+            topIs0Ref.current = !topIs0Ref.current;
+            img0.style.zIndex = topIs0Ref.current ? "2" : "1";
+            img1.style.zIndex = topIs0Ref.current ? "1" : "2";
+            lastIdxRef.current = idx;
+          })
+          .catch(() => {});
       }
     };
 
@@ -322,19 +368,47 @@ export default function HomePage() {
           <div className="h-full w-full bg-ink" aria-hidden />
         ) : null}
 
-        {heroMode === "frames" || heroMode === "static" ? (
+        {heroMode === "frames" && !prefersReducedMotion ? (
+          <div className="absolute inset-0">
+            <img
+              ref={heroImg0Ref}
+              alt=""
+              width={960}
+              height={540}
+              fetchPriority="high"
+              decoding="async"
+              className="absolute inset-0 h-full w-full object-cover object-center"
+              style={{ zIndex: 2 }}
+            />
+            <img
+              ref={heroImg1Ref}
+              alt=""
+              width={960}
+              height={540}
+              decoding="async"
+              className="absolute inset-0 h-full w-full object-cover object-center"
+              style={{ zIndex: 1 }}
+            />
+          </div>
+        ) : null}
+        {heroMode === "frames" && prefersReducedMotion ? (
           <img
-            ref={heroMode === "frames" ? imgRef : undefined}
-            src={
-              heroMode === "static"
-                ? photos.hero
-                : manifestRef.current
-                  ? frameSrc(manifestRef.current, 0)
-                  : undefined
-            }
+            ref={heroImg0Ref}
+            src={manifestRef.current ? frameSrc(manifestRef.current, 0) : undefined}
             alt=""
-            width={heroMode === "static" ? 2400 : 960}
-            height={heroMode === "static" ? 1600 : 540}
+            width={960}
+            height={540}
+            fetchPriority="high"
+            decoding="async"
+            className="h-full w-full object-cover object-center"
+          />
+        ) : null}
+        {heroMode === "static" ? (
+          <img
+            src={photos.hero}
+            alt=""
+            width={2400}
+            height={1600}
             fetchPriority="high"
             decoding="async"
             className="h-full w-full object-cover object-center"
