@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "count": 96,
+  "ext": "webp",
+  "pad": 4,
+  "prefix": "frame_",
+  "basePath": "/hero-frames/",
+  "sourceFps": 12
+}
